@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ammit-report-api
+  labels:
+    app: ammit-report-api
+data:
+  # --- runtime / storage ---
+  PORT: "8080"
+  DB_DRIVER: "sqlite"          # sqlite (PVC) | postgres (put the DSN in the Secret as DB_DSN)
+  DB_DSN: "/data/ammit.db"
+  # Base blocklist merged into the published artifact (raw JSON URL).
+  SEED_URL: "https://raw.githubusercontent.com/CappyT/ammit/main/extension/data/blocklist.json" # CHANGE ME if the repo moves
+  # Client IP is taken from this header (set by Cloudflare at the tunnel edge).
+  IP_HEADER: "Cf-Connecting-Ip"
+
+  # --- anti-DoS dials (see README) ---
+  RATE_IP_PER_MIN: "10"
+  RATE_IP_BURST: "20"
+  GLOBAL_RPS: "100"
+  MAX_CONNS: "512"
+  POW_BITS: "16"               # mandatory, clamped >= 8
+  POW_TTL_SEC: "300"
+  SPIKE_PER_HOUR: "60"
+  SAMPLING: "1.0"
+
+  # --- rate caps ---
+  CAP_INSTALL_DAY: "30"
+  CAP_IP_DAY: "60"
+
+  # --- promotion thresholds ---
+  MIN_INSTALLS: "3"
+  MIN_IP_BUCKETS: "3"
+  MIN_AGE_HOURS: "48"
+  NOT_AI_RATIO: "0.34"
+
+  # --- aggregation ---
+  AGGREGATE_INTERVAL_MIN: "60"
+
+  # --- optional: publish the promoted blocklist to git ---
+  # Delete this block if you are not publishing. GIT_TOKEN is a secret and
+  # lives in the ExternalSecret, not here.
+  GIT_API_BASE: "https://gitea.example.com/api/v1"   # CHANGE ME (or https://api.github.com)
+  GIT_REPO: "user/ammit-blocklist"                   # CHANGE ME (owner/name)
+  GIT_BRANCH: "main"
+  GIT_FILEPATH: "blocklist.json"

@@ -1,0 +1,49 @@
+# Ammit backend without Kubernetes.
+#
+#   sqlite (default):   docker compose up -d
+#   postgres:           docker compose --profile postgres up -d
+#                       (set DB_DRIVER=postgres and DB_DSN below or in .env)
+#   migrate sqlite→pg:  set MIGRATE_FROM_SQLITE=/data/ammit.db on the postgres
+#                       run once, then remove it.
+#
+# Put this behind a reverse proxy / Cloudflare tunnel — the service speaks
+# plain HTTP on :8080.
+services:
+  ammit-backend:
+    image: ghcr.io/cappyt/ammit-backend:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ammit-data:/data
+    environment:
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      HMAC_SALT: ${HMAC_SALT:?set HMAC_SALT in .env}
+      SEED_URL: ${SEED_URL:-https://raw.githubusercontent.com/CappyT/ammit/main/extension/data/blocklist.json}
+      DB_DRIVER: ${DB_DRIVER:-sqlite}
+      DB_DSN: ${DB_DSN:-/data/ammit.db}
+      MIGRATE_FROM_SQLITE: ${MIGRATE_FROM_SQLITE:-}
+      POW_BITS: ${POW_BITS:-16}
+      GLOBAL_RPS: ${GLOBAL_RPS:-100}
+      # git publishing (optional): GIT_API_BASE, GIT_REPO, GIT_BRANCH,
+      # GIT_FILEPATH, GIT_TOKEN — add them here or in .env when needed.
+
+  postgres:
+    image: postgres:17-alpine
+    profiles: [postgres]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ammit
+      POSTGRES_USER: ammit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ammit-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ammit"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  ammit-data:
+  ammit-pg:
