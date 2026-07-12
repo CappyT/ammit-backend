@@ -14,6 +14,7 @@ type tokenBuckets struct {
 	rate    float64 // tokens per second
 	burst   float64
 	maxKeys int
+	now     func() time.Time // injectable for deterministic tests
 }
 
 type bucket struct {
@@ -27,13 +28,14 @@ func newTokenBuckets(perMin, burst, maxKeys int) *tokenBuckets {
 		rate:    float64(perMin) / 60.0,
 		burst:   float64(burst),
 		maxKeys: maxKeys,
+		now:     time.Now,
 	}
 }
 
 func (t *tokenBuckets) allow(key string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	now := time.Now()
+	now := t.now()
 	b, ok := t.m[key]
 	if !ok {
 		if len(t.m) >= t.maxKeys {
@@ -82,17 +84,21 @@ type spikeGuard struct {
 	total   int
 	counts  map[string]int
 	flagged map[string]bool
+	nowHour func() int64 // injectable for deterministic tests
 }
 
 func newSpikeGuard(fixed int) *spikeGuard {
-	return &spikeGuard{fixed: fixed, counts: map[string]int{}, flagged: map[string]bool{}}
+	return &spikeGuard{
+		fixed: fixed, counts: map[string]int{}, flagged: map[string]bool{},
+		nowHour: func() int64 { return time.Now().Unix() / 3600 },
+	}
 }
 
 // hit returns true exactly once per window when an artist crosses the threshold.
 func (s *spikeGuard) hit(key string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	hour := time.Now().Unix() / 3600
+	hour := s.nowHour()
 	if hour != s.window {
 		s.window = hour
 		s.total = 0

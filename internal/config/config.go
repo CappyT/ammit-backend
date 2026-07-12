@@ -4,6 +4,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -12,7 +13,9 @@ type Config struct {
 	DBDSN      string
 	AdminToken string
 	HMACSalt   string
-	IPHeader   string
+	// Ordered proxy-header chain for the real client IP (the service always
+	// sits behind Cloudflare/a reverse proxy — RemoteAddr is the proxy).
+	IPHeaders []string
 
 	// promotion thresholds — 0 (default) means AUTO: quorums scale with the
 	// active population, no tuning; explicit values are the emergency brake.
@@ -70,6 +73,16 @@ func envFloat(k string, d float64) float64 {
 	return d
 }
 
+func splitCSV(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func Load() Config {
 	return Config{
 		Port:       env("PORT", "8080"),
@@ -77,7 +90,7 @@ func Load() Config {
 		DBDSN:      env("DB_DSN", "/data/ammit.db"),
 		AdminToken: env("ADMIN_TOKEN", ""),
 		HMACSalt:   env("HMAC_SALT", "dev-salt"),
-		IPHeader:   env("IP_HEADER", "Cf-Connecting-Ip"),
+		IPHeaders:  splitCSV(env("IP_HEADER", "Cf-Connecting-Ip,X-Real-Ip,X-Forwarded-For")),
 
 		MinInstalls:    envInt("MIN_INSTALLS", 0),  // 0 = auto (population-scaled)
 		MinIPBuckets:   envInt("MIN_IP_BUCKETS", 0), // 0 = auto

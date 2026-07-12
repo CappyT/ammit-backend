@@ -4,14 +4,11 @@
 package api
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math/bits"
-	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -32,11 +29,12 @@ var (
 )
 
 type metrics struct {
-	received, accepted            atomic.Int64
-	droppedInvalid, droppedCap    atomic.Int64
-	droppedRate, droppedShed      atomic.Int64
-	droppedNotAI, powFail         atomic.Int64
-	spikeFrozen, aggregateRuns    atomic.Int64
+	received, accepted         atomic.Int64
+	droppedInvalid, droppedCap atomic.Int64
+	droppedRate, droppedShed   atomic.Int64
+	droppedNotAI, powFail      atomic.Int64
+	spikeFrozen, aggregateRuns atomic.Int64
+	ipFallback                 atomic.Int64
 }
 
 type Server struct {
@@ -89,25 +87,17 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 // can't tell (no oracle for probing the filters).
 func accepted(w http.ResponseWriter) { writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true}) }
 
-// ipBucket: /24 (or ipv6 /48) prefix, HMAC'd with a weekly-rotating key —
-// distinctness + rate signal without ever storing a raw IP.
+// ipBucket: the client's /24 (or ipv6 /48) prefix — resolved from the proxy
+// header chain, see ip.go — HMAC'd with a weekly-rotating key. A fallback to
+// RemoteAddr behind the tunnel means the proxy headers are misconfigured;
+// it is counted so it shows up on the dashboard.
 func (s *Server) ipBucket(r *http.Request) string {
-	ip := strings.TrimSpace(r.Header.Get(s.cfg.IPHeader))
-	if ip == "" {
-		ip, _, _ = net.SplitHostPort(r.RemoteAddr)
-	}
-	var prefix string
-	if strings.Contains(ip, ":") {
-		parts := strings.Split(ip, ":")
-		prefix = strings.Join(parts[:min(3, len(parts))], ":")
-	} else {
-		parts := strings.Split(ip, ".")
-		prefix = strings.Join(parts[:min(3, len(parts))], ".")
+	a, fromHeader := clientIP(r, s.cfg.IPHeaders)
+	if !fromHeader {
+		s.met.ipFallback.Add(1)
 	}
 	week := time.Now().UnixMilli() / (7 * 86400_000)
-	mac := hmac.New(sha256.New, []byte(fmt.Sprintf("%s:%d", s.cfg.HMACSalt, week)))
-	mac.Write([]byte(prefix))
-	return hex.EncodeToString(mac.Sum(nil))[:24]
+	return bucketKey(bucketPrefix(a), s.cfg.HMACSalt, week)
 }
 
 // powOK verifies the stateless hashcash header "ts:nonce":
@@ -408,6 +398,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	c("pow_fail", s.met.powFail.Load())
 	c("spike_frozen", s.met.spikeFrozen.Load())
 	c("aggregate_runs", s.met.aggregateRuns.Load())
+	c("ip_fallback", s.met.ipFallback.Load())
 	rows, err := s.st.Query(`SELECT status, COUNT(*) FROM artists GROUP BY status`)
 	if err == nil {
 		defer rows.Close()

@@ -98,7 +98,7 @@ service defending itself.
 | `DB_DSN` | `/data/ammit.db` | file path or `postgres://…` (secret) |
 | `ADMIN_TOKEN` | — | Bearer for `/admin/*` (secret; empty disables admin) |
 | `HMAC_SALT` | `dev-salt` | IP-bucket hashing (secret) |
-| `IP_HEADER` | `Cf-Connecting-Ip` | client IP source behind the tunnel |
+| `IP_HEADER` | `Cf-Connecting-Ip,X-Real-Ip,X-Forwarded-For` | ordered proxy-header chain for the real client IP (XFF uses the first hop); fallback to RemoteAddr is counted as `ammit_ip_fallback_total` — behind the tunnel it means misconfiguration. These headers are trusted because the origin is only reachable through the proxy: never expose the pod directly |
 | `MIN_INSTALLS` / `MIN_IP_BUCKETS` | `0` (auto) | promotion quorums; `0` = population-scaled |
 | `MIN_AGE_HOURS` / `NOT_AI_RATIO` | `48`/`0.34` | promotion window / contest ratio |
 | `AGGREGATE_INTERVAL_MIN` | `60` | `0` disables the ticker |

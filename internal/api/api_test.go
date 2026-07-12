@@ -22,7 +22,7 @@ import (
 
 func baseCfg() config.Config {
 	return config.Config{
-		AdminToken: "testtoken", HMACSalt: "test", IPHeader: "Cf-Connecting-Ip",
+		AdminToken: "testtoken", HMACSalt: "test", IPHeaders: []string{"Cf-Connecting-Ip"},
 		MinInstalls: 3, MinIPBuckets: 3, MinAgeHours: 0, NotAIRatio: 0.34,
 		CapInstallDay: 8, CapIPDay: 100,
 		RateIPPerMin: 6000, RateIPBurst: 6000, GlobalRPS: 1000,
