@@ -19,18 +19,18 @@ data:
   RATE_IP_BURST: "20"
   GLOBAL_RPS: "100"
   MAX_CONNS: "512"
-  POW_BITS: "16"               # mandatory, clamped >= 8
+  POW_BITS: "16"               # difficulty FLOOR (mandatory); adaptive above it
   POW_TTL_SEC: "300"
-  SPIKE_PER_HOUR: "60"
-  SAMPLING: "1.0"
+  SPIKE_PER_HOUR: "0"          # 0 = auto (relative to hourly traffic)
+  SAMPLING: "0"                # 0 = auto (load-driven)
 
   # --- rate caps ---
   CAP_INSTALL_DAY: "30"
   CAP_IP_DAY: "60"
 
-  # --- promotion thresholds ---
-  MIN_INSTALLS: "3"
-  MIN_IP_BUCKETS: "3"
+  # --- promotion thresholds (0 = auto, population-scaled) ---
+  MIN_INSTALLS: "0"
+  MIN_IP_BUCKETS: "0"
   MIN_AGE_HOURS: "48"
   NOT_AI_RATIO: "0.34"
 

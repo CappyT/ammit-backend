@@ -47,6 +47,7 @@ type Server struct {
 	perIP   *tokenBuckets
 	global  *tokenBuckets
 	spikes  *spikeGuard
+	ad      *adaptive
 }
 
 func New(cfg config.Config, st *store.Store, seed *publish.Artifact) *Server {
@@ -57,6 +58,7 @@ func New(cfg config.Config, st *store.Store, seed *publish.Artifact) *Server {
 		perIP:  newTokenBuckets(cfg.RateIPPerMin, cfg.RateIPBurst, 100_000),
 		global: newTokenBuckets(cfg.GlobalRPS*60, cfg.GlobalRPS*2, 2),
 		spikes: newSpikeGuard(cfg.SpikePerHour),
+		ad:     newAdaptive(cfg.PowBits),
 	}
 }
 
@@ -109,12 +111,11 @@ func (s *Server) ipBucket(r *http.Request) string {
 }
 
 // powOK verifies the stateless hashcash header "ts:nonce":
-// sha256(installId|artistId|ts|nonce) must have >= PowBits leading zero bits
-// and ts must be within the TTL window. One hash to verify, ~2^bits to mint.
+// sha256(installId|artistId|ts|nonce) must have >= powGrace() leading zero
+// bits (the adaptive difficulty with a small lag allowance for clients on a
+// cached /v1/config) and ts must be within the TTL window. One hash to
+// verify, ~2^bits to mint. PoW is mandatory — there is no off switch.
 func (s *Server) powOK(installID, artistID, header string) bool {
-	if s.cfg.PowBits <= 0 {
-		return true
-	}
 	parts := strings.SplitN(header, ":", 2)
 	if len(parts) != 2 {
 		return false
@@ -136,7 +137,7 @@ func (s *Server) powOK(installID, artistID, header string) bool {
 		zeros += bits.LeadingZeros8(b)
 		break
 	}
-	return zeros >= s.cfg.PowBits
+	return zeros >= s.ad.powGrace()
 }
 
 // --- report ingestion ---
@@ -153,6 +154,7 @@ type reportIn struct {
 
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	s.met.received.Add(1)
+	s.ad.hit() // load signal drives the adaptive PoW difficulty and sampling
 
 	// Whole-service ceiling first: under a flood we answer 202 from memory and
 	// never touch the parser or the DB. Shed, don't crash.
@@ -283,13 +285,19 @@ func (s *Server) handleBlocklist(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(body))
 }
 
-// handleConfig serves the client-side dials: abuse response is turning these,
-// not shipping extension updates. Cached at the edge for 5 minutes.
+// handleConfig serves the EFFECTIVE client-side dials, computed by the
+// adaptive controller from observed load — abuse response is automatic, not
+// an ops action. Cached at the edge for 5 minutes (the controller's grace
+// band covers the lag). SAMPLING > 0 in the env pins sampling manually.
 func (s *Server) handleConfig(w http.ResponseWriter, _ *http.Request) {
+	sampling := s.ad.sampling()
+	if s.cfg.Sampling > 0 {
+		sampling = s.cfg.Sampling
+	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pow":           map[string]int{"bits": s.cfg.PowBits, "ttlSec": s.cfg.PowTTLSec},
-		"sampling":      s.cfg.Sampling,
+		"pow":           map[string]int{"bits": s.ad.powBits(), "ttlSec": s.cfg.PowTTLSec},
+		"sampling":      sampling,
 		"capInstallDay": s.cfg.CapInstallDay,
 	})
 }
@@ -414,4 +422,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	var reports int
 	_ = s.st.QueryRow(`SELECT COUNT(*) FROM reports`).Scan(&reports)
 	fmt.Fprintf(w, "ammit_reports_rows %d\n", reports)
+	fmt.Fprintf(w, "ammit_pow_bits %d\n", s.ad.powBits())
+	fmt.Fprintf(w, "ammit_sampling %.3f\n", s.ad.sampling())
+	fmt.Fprintf(w, "ammit_load_rpm %.2f\n", s.ad.rate())
 }

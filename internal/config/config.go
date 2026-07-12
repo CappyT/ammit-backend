@@ -14,7 +14,8 @@ type Config struct {
 	HMACSalt   string
 	IPHeader   string
 
-	// promotion thresholds
+	// promotion thresholds — 0 (default) means AUTO: quorums scale with the
+	// active population, no tuning; explicit values are the emergency brake.
 	MinInstalls    int
 	MinIPBuckets   int
 	MinAgeHours    int
@@ -78,8 +79,8 @@ func Load() Config {
 		HMACSalt:   env("HMAC_SALT", "dev-salt"),
 		IPHeader:   env("IP_HEADER", "Cf-Connecting-Ip"),
 
-		MinInstalls:    envInt("MIN_INSTALLS", 3),
-		MinIPBuckets:   envInt("MIN_IP_BUCKETS", 3),
+		MinInstalls:    envInt("MIN_INSTALLS", 0),  // 0 = auto (population-scaled)
+		MinIPBuckets:   envInt("MIN_IP_BUCKETS", 0), // 0 = auto
 		MinAgeHours:    envInt("MIN_AGE_HOURS", 48),
 		NotAIRatio:     envFloat("NOT_AI_RATIO", 0.34),
 		AggregateEvery: envInt("AGGREGATE_INTERVAL_MIN", 60),
@@ -91,11 +92,12 @@ func Load() Config {
 		RateIPBurst:  envInt("RATE_IP_BURST", 20),
 		GlobalRPS:    envInt("GLOBAL_RPS", 100),
 		MaxConns:     envInt("MAX_CONNS", 512),
-		// PoW is NOT optional: cost-to-spam must never be zero. Clamped ≥ 8.
+		// PoW is NOT optional: cost-to-spam must never be zero. This is the
+		// FLOOR — the adaptive controller raises difficulty with load.
 		PowBits:      max(8, envInt("POW_BITS", 16)),
 		PowTTLSec:    envInt("POW_TTL_SEC", 300),
-		SpikePerHour: envInt("SPIKE_PER_HOUR", 60),
-		Sampling:     envFloat("SAMPLING", 1.0),
+		SpikePerHour: envInt("SPIKE_PER_HOUR", 0), // 0 = auto (relative to hourly traffic)
+		Sampling:     envFloat("SAMPLING", 0),     // 0 = auto (load-driven)
 
 		MigrateFromSQLite: env("MIGRATE_FROM_SQLITE", ""),
 

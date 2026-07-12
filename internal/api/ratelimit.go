@@ -72,30 +72,45 @@ func (t *tokenBuckets) evictStale(now time.Time) {
 
 // spikeGuard counts reports per artist per rolling hour window; crossing the
 // threshold freezes the artist (needs_review = 'spike') so coordinated
-// campaigns become self-defeating signals.
+// campaigns become self-defeating signals. The threshold is RELATIVE to the
+// hour's total traffic (one artist absorbing ≥5% of it, floor 10) so it needs
+// no tuning at any scale; a fixed override (> 0) remains as emergency brake.
 type spikeGuard struct {
-	mu     sync.Mutex
-	window int64 // unix hour of the current window
-	counts map[string]int
-	limit  int
+	mu      sync.Mutex
+	fixed   int   // > 0: absolute hourly threshold instead of the relative rule
+	window  int64 // unix hour of the current window
+	total   int
+	counts  map[string]int
+	flagged map[string]bool
 }
 
-func newSpikeGuard(limit int) *spikeGuard {
-	return &spikeGuard{counts: make(map[string]int), limit: limit}
+func newSpikeGuard(fixed int) *spikeGuard {
+	return &spikeGuard{fixed: fixed, counts: map[string]int{}, flagged: map[string]bool{}}
 }
 
-// hit returns true when this artist just crossed the hourly threshold.
+// hit returns true exactly once per window when an artist crosses the threshold.
 func (s *spikeGuard) hit(key string) bool {
-	if s.limit <= 0 {
-		return false
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hour := time.Now().Unix() / 3600
 	if hour != s.window {
 		s.window = hour
-		s.counts = make(map[string]int)
+		s.total = 0
+		s.counts = map[string]int{}
+		s.flagged = map[string]bool{}
 	}
+	s.total++
 	s.counts[key]++
-	return s.counts[key] == s.limit
+	if s.flagged[key] {
+		return false
+	}
+	threshold := s.fixed
+	if threshold <= 0 {
+		threshold = max(10, (s.total+19)/20) // ceil(5% of hourly total), floor 10
+	}
+	if s.counts[key] >= threshold {
+		s.flagged[key] = true
+		return true
+	}
+	return false
 }

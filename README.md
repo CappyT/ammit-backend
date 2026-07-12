@@ -66,10 +66,28 @@ Report body:
    hour freezes it to `needs_review='spike'` — coordinated campaigns become
    self-defeating signals.
 
-Everything is a dial: turn `POW_BITS`, rates and `SAMPLING` up under attack —
-clients follow `/v1/config`, no extension release needed. Cloudflare (tunnel +
-WAF + one rate-limit rule on the POST + cache on the artifact) remains the
-outer shell; this ladder is the service defending itself.
+### Policy is self-tuning, not tuned
+
+One load signal — an EWMA of received reports/minute — drives the defenses
+automatically; nobody has to watch a dashboard and turn knobs:
+
+- **PoW difficulty** = floor + `log2(load/target)`, capped at floor+8: a 100×
+  flood makes every submission ~128× more expensive to mint, then decays back
+  on its own. Verification allows a 2-bit grace band so honest clients on a
+  cached `/v1/config` never get dropped mid-ramp.
+- **Sampling** served via `/v1/config` shrinks as `target/load` (floor 5%) —
+  fleet-wide volume control without a release.
+- **Promotion quorums** scale with the contributing population (√ of distinct
+  installs over 30 days, floor 3, cap 50) — 3 friends can seed the list, 30M
+  Redditors can't game it with 3 accounts.
+- **Spike tripwire** freezes any artist absorbing ≥ 5% of the hour's reports
+  (floor 10) — relative, so it needs no tuning at any scale.
+
+Env values for these exist only as emergency overrides (`0` = auto). The
+remaining knobs (`GLOBAL_RPS`, `MAX_CONNS`, rate buckets, caps) describe the
+box, not the policy. Cloudflare (tunnel + WAF + one rate-limit rule on the
+POST + cache on the artifact) remains the outer shell; this ladder is the
+service defending itself.
 
 ## Configuration
 
@@ -81,16 +99,17 @@ outer shell; this ladder is the service defending itself.
 | `ADMIN_TOKEN` | — | Bearer for `/admin/*` (secret; empty disables admin) |
 | `HMAC_SALT` | `dev-salt` | IP-bucket hashing (secret) |
 | `IP_HEADER` | `Cf-Connecting-Ip` | client IP source behind the tunnel |
-| `MIN_INSTALLS` / `MIN_IP_BUCKETS` / `MIN_AGE_HOURS` / `NOT_AI_RATIO` | `3`/`3`/`48`/`0.34` | promotion thresholds |
+| `MIN_INSTALLS` / `MIN_IP_BUCKETS` | `0` (auto) | promotion quorums; `0` = population-scaled |
+| `MIN_AGE_HOURS` / `NOT_AI_RATIO` | `48`/`0.34` | promotion window / contest ratio |
 | `AGGREGATE_INTERVAL_MIN` | `60` | `0` disables the ticker |
 | `CAP_INSTALL_DAY` / `CAP_IP_DAY` | `30`/`60` | daily caps |
 | `RATE_IP_PER_MIN` / `RATE_IP_BURST` | `10`/`20` | per-IP-bucket token bucket |
 | `GLOBAL_RPS` | `100` | whole-service ceiling (shed) |
 | `MAX_CONNS` | `512` | concurrent connections |
-| `POW_BITS` / `POW_TTL_SEC` | `16`/`300` | mandatory, clamped ≥ 8 |
+| `POW_BITS` / `POW_TTL_SEC` | `16`/`300` | difficulty FLOOR (mandatory, clamped ≥ 8); adaptive above it |
+| `SPIKE_PER_HOUR` | `0` (auto) | per-artist hourly freeze; `0` = relative (≥5% of traffic, floor 10) |
+| `SAMPLING` | `0` (auto) | `0` = load-driven; explicit value pins it |
 | `MIGRATE_FROM_SQLITE` | — | path to an old sqlite DB: one-shot import when running on postgres (empty target only) |
-| `SPIKE_PER_HOUR` | `60` | per-artist hourly freeze threshold |
-| `SAMPLING` | `1.0` | client report sampling served via `/v1/config` |
 | `SEED_PATH` / `SEED_URL` | — | base blocklist (file or URL); empty = crowd-only |
 | `GIT_API_BASE` / `GIT_REPO` / `GIT_BRANCH` / `GIT_FILEPATH` / `GIT_TOKEN` | — | optional artifact push via git contents API (Gitea/GitHub) |
 
@@ -111,8 +130,7 @@ Remove it once migrated.
 
 ## Deploy
 
-Image: `ghcr.io/cappyt/ammit-backend` (CI pushes on `v*` tags). Kubernetes
-manifests for the home-cluster setup (cloudflared tunnel, PVC for sqlite or
-ExternalSecret'd postgres DSN, ServiceMonitor) live in the extension repo's
-`deploy/k8s` — point the image there at this container and mind `fsGroup:
-65532` for the distroless nonroot user when using the sqlite PVC.
+Image: `ghcr.io/cappyt/ammit-backend` (CI pushes on `v*` tags). See
+[`deploy/`](deploy/): kustomize base for Kubernetes (cloudflared tunnel, PVC,
+ExternalSecret, ServiceMonitor) and a `docker-compose.yml` (with optional
+postgres profile) for everything else.

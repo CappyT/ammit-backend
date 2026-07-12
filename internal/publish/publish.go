@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -69,11 +70,31 @@ func LoadSeed(cfg config.Config) (*Artifact, error) {
 }
 
 type Summary struct {
-	Promoted int    `json:"promoted"`
-	Demoted  int    `json:"demoted"`
-	Crowd    int    `json:"crowd"`
-	Total    int    `json:"total"`
-	ETag     string `json:"etag"`
+	Promoted       int    `json:"promoted"`
+	Demoted        int    `json:"demoted"`
+	Crowd          int    `json:"crowd"`
+	Total          int    `json:"total"`
+	ETag           string `json:"etag"`
+	ActiveInstalls int    `json:"activeInstalls"`
+	QuorumInstalls int    `json:"quorumInstalls"`
+	QuorumBuckets  int    `json:"quorumBuckets"`
+}
+
+// Quorums derives the promotion thresholds from the contributing population
+// (distinct installs over the last 30 days): 3 while tiny, √-growth after,
+// capped at 50 — no tuning as the userbase grows. Explicit env values (> 0)
+// remain as the emergency brake.
+func Quorums(activeInstalls, cfgInstalls, cfgBuckets int) (installs, buckets int) {
+	installs = cfgInstalls
+	if installs <= 0 {
+		installs = int(math.Ceil(math.Sqrt(float64(activeInstalls)) / 4))
+		installs = max(3, min(50, installs))
+	}
+	buckets = cfgBuckets
+	if buckets <= 0 {
+		buckets = max(3, (installs+1)/2)
+	}
+	return installs, buckets
 }
 
 // Aggregate applies the promotion/demotion rules, then republishes.
@@ -108,6 +129,12 @@ func Aggregate(cfg config.Config, st *store.Store, seed *Artifact) (Summary, err
 
 	now := time.Now().UnixMilli()
 	var sum Summary
+	// Quorums scale with the active contributing population (30d window).
+	if err := st.QueryRow(`SELECT COUNT(DISTINCT install_id) FROM reports WHERE created_at > ?`,
+		now-30*86400_000).Scan(&sum.ActiveInstalls); err != nil {
+		return Summary{}, err
+	}
+	sum.QuorumInstalls, sum.QuorumBuckets = Quorums(sum.ActiveInstalls, cfg.MinInstalls, cfg.MinIPBuckets)
 	for _, c := range cands {
 		contested := float64(c.notAI) >= float64(c.installs+c.notAI)*cfg.NotAIRatio && c.notAI > 0
 		if c.status == "community" && contested {
@@ -118,7 +145,7 @@ func Aggregate(cfg config.Config, st *store.Store, seed *Artifact) (Summary, err
 			continue
 		}
 		eligible := c.status == "queued" && c.review == "" && !contested &&
-			c.installs >= cfg.MinInstalls && c.buckets >= cfg.MinIPBuckets &&
+			c.installs >= sum.QuorumInstalls && c.buckets >= sum.QuorumBuckets &&
 			now-c.firstSeen >= int64(cfg.MinAgeHours)*3600_000
 		if eligible {
 			if _, err := st.Exec(`UPDATE artists SET status = 'community', promoted_at = ? WHERE artist_key = ?`, now, c.key); err != nil {
