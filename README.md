@@ -1,0 +1,118 @@
+# ammit-backend 🐊
+
+Community report API for [Ammit](https://github.com/CappyT/ammit) — the
+extension that devours AI-generated music. Receives anonymous artist reports,
+aggregates them with abuse-resistant promotion rules, and publishes the
+community blocklist artifact the extension syncs.
+
+Go, zero frameworks, two dependencies (`modernc.org/sqlite`, `pgx`). CGO-free
+static binary in a distroless image. Design rationale lives in the extension
+repo: `docs/crowdsourcing-v2.md`.
+
+## Run
+
+```sh
+go run ./cmd/ammit-backend                       # sqlite at /data/ammit.db
+DB_DRIVER=postgres DB_DSN=postgres://… go run ./cmd/ammit-backend
+go test ./...                                    # sqlite suite
+AMMIT_TEST_DRIVER=postgres TEST_PG_DSN=… go test ./internal/api/... -p 1
+docker build -t ammit-backend:local .
+```
+
+## Endpoints
+
+| method | path | notes |
+|---|---|---|
+| POST | `/v1/reports` | report ingestion (see below); always `202` once well-formed — dropped or stored, no oracle |
+| GET | `/v1/blocklist.json` | seed + promoted crowd artifact; `ETag`/`304`, `max-age=3600` |
+| GET | `/v1/config` | client dials: PoW bits/ttl, sampling, caps; `max-age=300` |
+| GET | `/healthz`, `/metrics` | liveness, Prometheus text (`ammit_*`) |
+| GET | `/admin/queue` | pending/community artists with counts (Bearer `ADMIN_TOKEN`) |
+| POST | `/admin/decide` | `{artistKey, status: confirmed\|rejected\|protected\|queued}` |
+| POST | `/admin/aggregate` | run aggregation now |
+
+Report body:
+
+```json
+{
+  "platform": "yt|sp", "artistId": "UC…|base62", "name": "…",
+  "action": "report|not_ai",
+  "evidence": { "fv": 2, "features": { …extension feature snapshot… } },
+  "installId": "uuid-v4", "extVersion": "0.5.0"
+}
+```
+
+## Anti-abuse / anti-DoS ladder (in request order)
+
+1. **Connection cap** (`MAX_CONNS`) + tight server timeouts (slowloris).
+2. **Global ceiling** (`GLOBAL_RPS`): past it, requests are answered `202`
+   from memory without touching the parser or the DB — shed, don't crash.
+3. **Per-IP-bucket token bucket** (`RATE_IP_PER_MIN`/`RATE_IP_BURST`); the
+   bucket key is an HMAC of the /24 (weekly-rotating salt), raw IPs are never
+   stored. Bounded memory with stale-entry eviction under key floods.
+4. **Body cap** 64 KiB, strict validation (`400` only for malformed input).
+5. **Proof-of-work** (mandatory — `POW_BITS` defaults to 16 and is clamped to
+   ≥ 8, it cannot be turned off): header `X-Ammit-Pow: <unix-ts>:<nonce>` such
+   that `sha256(installId|artistId|ts|nonce)` has ≥ `POW_BITS` leading zero
+   bits and `ts` is within `POW_TTL_SEC`. Stateless, one hash to verify,
+   ~2^bits to mint. Clients read the difficulty from `/v1/config`.
+6. **Daily caps** per install (`CAP_INSTALL_DAY`) and per IP bucket (`CAP_IP_DAY`).
+7. **Evidence gate**: a report can only ever auto-promote if its feature
+   snapshot itself scores `ai` (and shows no MusicBrainz presence, big
+   audience, or real-world footprint) — the anti-brigading core.
+8. **`not_ai` tightening**: counted only against artists with existing report
+   activity; there is no global whitelist of humanity.
+9. **Spike tripwire** (`SPIKE_PER_HOUR`): too many reports on one artist in an
+   hour freezes it to `needs_review='spike'` — coordinated campaigns become
+   self-defeating signals.
+
+Everything is a dial: turn `POW_BITS`, rates and `SAMPLING` up under attack —
+clients follow `/v1/config`, no extension release needed. Cloudflare (tunnel +
+WAF + one rate-limit rule on the POST + cache on the artifact) remains the
+outer shell; this ladder is the service defending itself.
+
+## Configuration
+
+| env | default | |
+|---|---|---|
+| `PORT` | `8080` | |
+| `DB_DRIVER` | `sqlite` | `sqlite` \| `postgres` |
+| `DB_DSN` | `/data/ammit.db` | file path or `postgres://…` (secret) |
+| `ADMIN_TOKEN` | — | Bearer for `/admin/*` (secret; empty disables admin) |
+| `HMAC_SALT` | `dev-salt` | IP-bucket hashing (secret) |
+| `IP_HEADER` | `Cf-Connecting-Ip` | client IP source behind the tunnel |
+| `MIN_INSTALLS` / `MIN_IP_BUCKETS` / `MIN_AGE_HOURS` / `NOT_AI_RATIO` | `3`/`3`/`48`/`0.34` | promotion thresholds |
+| `AGGREGATE_INTERVAL_MIN` | `60` | `0` disables the ticker |
+| `CAP_INSTALL_DAY` / `CAP_IP_DAY` | `30`/`60` | daily caps |
+| `RATE_IP_PER_MIN` / `RATE_IP_BURST` | `10`/`20` | per-IP-bucket token bucket |
+| `GLOBAL_RPS` | `100` | whole-service ceiling (shed) |
+| `MAX_CONNS` | `512` | concurrent connections |
+| `POW_BITS` / `POW_TTL_SEC` | `16`/`300` | mandatory, clamped ≥ 8 |
+| `MIGRATE_FROM_SQLITE` | — | path to an old sqlite DB: one-shot import when running on postgres (empty target only) |
+| `SPIKE_PER_HOUR` | `60` | per-artist hourly freeze threshold |
+| `SAMPLING` | `1.0` | client report sampling served via `/v1/config` |
+| `SEED_PATH` / `SEED_URL` | — | base blocklist (file or URL); empty = crowd-only |
+| `GIT_API_BASE` / `GIT_REPO` / `GIT_BRANCH` / `GIT_FILEPATH` / `GIT_TOKEN` | — | optional artifact push via git contents API (Gitea/GitHub) |
+
+## Database
+
+**Schema migrations** are versioned, embedded and applied transactionally at
+startup (`schema_migrations` table); databases created before the machinery
+existed are baselined automatically. To evolve the schema, append a new entry
+to `migrations` in `internal/store/migrate.go` — never edit an applied one.
+`common` SQL runs on both dialects; per-dialect variants exist for when they
+must diverge.
+
+**sqlite → postgres**: start the service with `DB_DRIVER=postgres`,
+`DB_DSN=postgres://…` and `MIGRATE_FROM_SQLITE=/data/ammit.db`. On boot the
+import copies reports/artists/kv into the (empty) postgres schema and logs the
+counts; a non-empty target is skipped, so leaving the variable set is harmless.
+Remove it once migrated.
+
+## Deploy
+
+Image: `ghcr.io/cappyt/ammit-backend` (CI pushes on `v*` tags). Kubernetes
+manifests for the home-cluster setup (cloudflared tunnel, PVC for sqlite or
+ExternalSecret'd postgres DSN, ServiceMonitor) live in the extension repo's
+`deploy/k8s` — point the image there at this container and mind `fsGroup:
+65532` for the distroless nonroot user when using the sqlite PVC.
