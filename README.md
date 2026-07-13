@@ -6,8 +6,7 @@ aggregates them with abuse-resistant promotion rules, and publishes the
 community blocklist artifact the extension syncs.
 
 Go, zero frameworks, two dependencies (`modernc.org/sqlite`, `pgx`). CGO-free
-static binary in a distroless image. Design rationale lives in the extension
-repo: `docs/crowdsourcing-v2.md`.
+static binary in a distroless image.
 
 ## Run
 
