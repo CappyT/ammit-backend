@@ -134,3 +134,7 @@ Image: `ghcr.io/cappyt/ammit-backend` (CI pushes on `v*` tags). See
 [`deploy/`](deploy/): kustomize base for Kubernetes (cloudflared tunnel, PVC,
 ExternalSecret, ServiceMonitor) and a `docker-compose.yml` (with optional
 postgres profile) for everything else.
+
+## License
+
+[AGPL-3.0](LICENSE) — run a modified instance, publish the source.
