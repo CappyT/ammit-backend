@@ -291,11 +291,23 @@ func TestPowVerificationTable(t *testing.T) {
 			t.Errorf("%s: powOK=%v, want %v", c.name, got, c.want)
 		}
 	}
-	// Binding: a proof minted for one install/artist must not transfer.
-	if s.powOK(uuid(2), artist, valid) {
+	// Binding: a proof minted for one install/artist must not transfer. A
+	// single foreign payload can collide by chance (2^-bits for the ts the
+	// proof was minted in — a real CI flake), so probe several: broken
+	// binding validates every one, chance validates ~1/256 of them.
+	installHits, artistHits := 0, 0
+	for i := 0; i < 4; i++ {
+		if s.powOK(uuid(2+i), artist, valid) {
+			installHits++
+		}
+		if s.powOK(install, ytID(byte('A'+i)), valid) {
+			artistHits++
+		}
+	}
+	if installHits == 4 {
 		t.Error("proof must be bound to installId")
 	}
-	if s.powOK(install, ytID('Y'), valid) {
+	if artistHits == 4 {
 		t.Error("proof must be bound to artistId")
 	}
 }
