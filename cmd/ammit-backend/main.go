@@ -72,6 +72,13 @@ func main() {
 
 	srv := api.New(cfg, st, seed)
 
+	// The published artifact lives in the store and survives restarts, so a
+	// freshly loaded seed would sit unused until the next aggregate tick.
+	// Republish once at startup: a pod restart IS the seed-refresh mechanism.
+	if _, err := publish.Publish(cfg, st, seed); err != nil {
+		log.Printf("publish: startup error: %v", err)
+	}
+
 	if cfg.AggregateEvery > 0 {
 		go func() {
 			for range time.Tick(time.Duration(cfg.AggregateEvery) * time.Minute) {
