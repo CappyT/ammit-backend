@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math/bits"
 	"net/http"
 	"regexp"
@@ -71,7 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /admin/queue", s.admin(s.handleQueue))
 	mux.HandleFunc("POST /admin/decide", s.admin(s.handleDecide))
 	mux.HandleFunc("POST /admin/aggregate", s.admin(s.handleAggregate))
-	return mux
+	return s.accessLog(mux)
 }
 
 // --- helpers ---
@@ -379,7 +380,7 @@ func (s *Server) handleAggregate(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) Aggregate() {
 	s.met.aggregateRuns.Add(1)
 	if _, err := publish.Aggregate(s.cfg, s.st, s.seed); err != nil {
-		fmt.Println("[aggregate] error:", err)
+		log.Printf("aggregate: error: %v", err)
 	}
 }
 

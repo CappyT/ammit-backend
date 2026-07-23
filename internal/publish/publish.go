@@ -10,10 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/CappyT/ammit-backend/internal/config"
@@ -65,6 +67,16 @@ func LoadSeed(cfg config.Config) (*Artifact, error) {
 	var a Artifact
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return nil, err
+	}
+	src := "path " + cfg.SeedPath
+	if cfg.SeedPath == "" {
+		src = "url " + cfg.SeedURL
+	}
+	if len(a.Stats) > 0 {
+		b, _ := json.Marshal(a.Stats)
+		log.Printf("seed: %d artists from %s stats=%s", len(a.Artists), src, b)
+	} else {
+		log.Printf("seed: %d artists from %s", len(a.Artists), src)
 	}
 	return &a, nil
 }
@@ -160,7 +172,65 @@ func Aggregate(cfg config.Config, st *store.Store, seed *Artifact) (Summary, err
 		return Summary{}, err
 	}
 	sum.Crowd, sum.Total, sum.ETag = p.Crowd, p.Total, p.ETag
+	log.Printf("aggregate: promoted=%d demoted=%d crowd=%d total=%d quorum=%d/%d active_installs=%d",
+		sum.Promoted, sum.Demoted, sum.Crowd, sum.Total,
+		sum.QuorumInstalls, sum.QuorumBuckets, sum.ActiveInstalls)
 	return sum, nil
+}
+
+// --- publish diff logging helpers ---
+
+// artistKey picks a stable identity for diffing: platform-prefixed id,
+// falling back to the name for id-less seed rows.
+func artistKey(a Artist) string {
+	switch {
+	case a.ChannelID != nil:
+		return "yt:" + *a.ChannelID
+	case a.SpotifyID != nil:
+		return "sp:" + *a.SpotifyID
+	case a.Name != nil:
+		return "name:" + *a.Name
+	}
+	return ""
+}
+
+// artistLabel is the human-readable form used in diff samples.
+func artistLabel(a Artist) string {
+	if a.Name != nil && *a.Name != "" {
+		return *a.Name
+	}
+	return artistKey(a)
+}
+
+// diffArtists returns labels present only in next (added) and only in prev
+// (removed), by artistKey membership.
+func diffArtists(prev, next []Artist) (added, removed []string) {
+	prevSet := make(map[string]bool, len(prev))
+	for _, a := range prev {
+		prevSet[artistKey(a)] = true
+	}
+	nextSet := make(map[string]bool, len(next))
+	for _, a := range next {
+		k := artistKey(a)
+		nextSet[k] = true
+		if !prevSet[k] {
+			added = append(added, artistLabel(a))
+		}
+	}
+	for _, a := range prev {
+		if !nextSet[artistKey(a)] {
+			removed = append(removed, artistLabel(a))
+		}
+	}
+	return added, removed
+}
+
+// sampleNames renders up to n names with a (+N more) suffix when truncated.
+func sampleNames(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:n], ", ") + fmt.Sprintf(" (+%d more)", len(names)-n)
 }
 
 // Publish rebuilds the artifact (seed + promoted crowd, deduped by platform id),
@@ -211,8 +281,9 @@ func Publish(cfg config.Config, st *store.Store, seed *Artifact) (Summary, error
 	stats["crowd"] = len(crowd)
 	stats["total"] = len(seed.Artists) + len(crowd)
 
+	all := append(append([]Artist{}, seed.Artists...), crowd...)
 	body, err := json.Marshal(Artifact{
-		Artists:     append(append([]Artist{}, seed.Artists...), crowd...),
+		Artists:     all,
 		Stats:       stats,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 	})
@@ -222,21 +293,41 @@ func Publish(cfg config.Config, st *store.Store, seed *Artifact) (Summary, error
 	sum := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 
-	prev, _ := st.KVGet("etag")
+	prevETag, _ := st.KVGet("etag")
+	prevBody, _ := st.KVGet("blocklist")
 	if err := st.KVSet("blocklist", string(body)); err != nil {
 		return Summary{}, err
 	}
 	if err := st.KVSet("etag", etag); err != nil {
 		return Summary{}, err
 	}
-	if etag != prev {
+
+	// Diff against the previous artifact by membership — the etag alone is
+	// useless as a change signal here since generatedAt bumps it every run.
+	var prevArt Artifact
+	_ = json.Unmarshal([]byte(prevBody), &prevArt)
+	added, removed := diffArtists(prevArt.Artists, all)
+	if len(added) > 0 || len(removed) > 0 {
+		log.Printf("publish: total=%d seed=%d crowd=%d added=%d removed=%d etag=%s",
+			len(all), len(seed.Artists), len(crowd), len(added), len(removed), etag)
+		if len(added) > 0 {
+			log.Printf("publish: added: %s", sampleNames(added, 5))
+		}
+		if len(removed) > 0 {
+			log.Printf("publish: removed: %s", sampleNames(removed, 5))
+		}
+	} else {
+		log.Printf("publish: unchanged (total=%d crowd=%d)", len(all), len(crowd))
+	}
+
+	if etag != prevETag {
 		go func() {
 			if err := gitPush(cfg, body); err != nil {
-				fmt.Fprintf(os.Stderr, "[git] publish failed: %v\n", err)
+				log.Printf("git: publish failed: %v", err)
 			}
 		}()
 	}
-	return Summary{Crowd: len(crowd), Total: len(seed.Artists) + len(crowd), ETag: etag}, nil
+	return Summary{Crowd: len(crowd), Total: len(all), ETag: etag}, nil
 }
 
 // gitPush PUTs the artifact via the contents API (no-op unless configured).
@@ -283,5 +374,6 @@ func gitPush(cfg config.Config, content []byte) error {
 	if res.StatusCode >= 300 {
 		return fmt.Errorf("contents API %d", res.StatusCode)
 	}
+	log.Printf("git: pushed %s to %s@%s", cfg.GitFilepath, cfg.GitRepo, cfg.GitBranch)
 	return nil
 }
