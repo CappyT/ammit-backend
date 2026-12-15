@@ -54,7 +54,7 @@ spec:
           resources:
             requests:
               cpu: 50m
-              memory: 128Mi
+              memory: 192Mi # ~150Mi peak RSS with the ~108k-entry seed (measured 2026-12)
             limits:
               cpu: 250m
               memory: 256Mi
